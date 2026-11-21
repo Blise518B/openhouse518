@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -76,8 +77,37 @@ Socket ConnectLoopback(int port) {
   const Socket s = Socket(socket(AF_INET, SOCK_STREAM, 0));
   if (s == kInvalid) return kInvalid;
   const sockaddr_in a = Loopback(port);
-  if (connect(s, reinterpret_cast<const sockaddr*>(&a), sizeof a) != 0) { Close(s); return kInvalid; }
+  // 518: not a blocking connect. With nothing listening, Windows takes about 2 s to say so (it
+  // tries a refused connection again), and the caller is the overlay's frame loop: without the
+  // driver its window drew a frame every 2 s. A listener on loopback answers within a
+  // millisecond, so 0.2 s without an answer is "not there".
   NonBlocking(s);
+  if (connect(s, reinterpret_cast<const sockaddr*>(&a), sizeof a) != 0) {
+#ifdef _WIN32
+    const bool pending = WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+    const bool pending = errno == EINPROGRESS;
+#endif
+    if (!pending) { Close(s); return kInvalid; }
+    fd_set writable, failed;
+    FD_ZERO(&writable);
+    FD_ZERO(&failed);
+#ifdef _WIN32
+    FD_SET(SOCKET(s), &writable);
+    FD_SET(SOCKET(s), &failed);
+#else
+    FD_SET(int(s), &writable);
+    FD_SET(int(s), &failed);
+#endif
+    timeval wait{0, 200000};
+    int error = 0;
+    socklen_t size = sizeof error;
+    if (select(int(s) + 1, nullptr, &writable, &failed, &wait) <= 0 ||
+        getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &size) != 0 || error != 0) {
+      Close(s);
+      return kInvalid;
+    }
+  }
   NoDelay(s);
   return s;
 }
