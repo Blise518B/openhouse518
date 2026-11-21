@@ -1,6 +1,13 @@
 #include <filesystem>
 #include "ui.hpp"
 
+#include "map_list.hpp"   // 518
+#include "names.hpp"      // 518
+#include "room_plan.hpp"  // 518
+#include "trace_ui.hpp"   // 518
+#include "track_log_ui.hpp"  // 518
+#include "ui_scale.hpp"   // 518
+#include "vr_view.hpp"    // 518
 #include "openvr_runtime.hpp"
 
 #include <imgui.h>
@@ -46,6 +53,7 @@ std::string Short(const std::string& serial) {
 }
 
 std::string DeviceName(const Device& d) {
+  if (const std::string& own = viewer::TheNames().Of(d.serial); !own.empty()) return own;  // 518
   std::string kind = d.role == "hmd" ? "Headset" : d.role == "controller" ? "Controller" : "Tracker";
   if (d.hand == "left_hand") kind += " (left)";
   else if (d.hand == "right_hand") kind += " (right)";
@@ -53,9 +61,16 @@ std::string DeviceName(const Device& d) {
 }
 
 std::string BaseName(const State& s, const std::string& serial) {
+  if (const std::string& own = viewer::TheNames().Of(serial); !own.empty()) return own;  // 518
   for (const auto& b : s.bases)
     if (b.serial == serial && !b.channel.empty()) return "Channel " + b.channel + " (" + Short(serial) + ")";
   return Short(serial);
+}
+
+// 518: a base station's title in a list: the user's name for it, else its channel.
+std::string BaseTitle(const Base& b) {
+  if (const std::string& own = viewer::TheNames().Of(b.serial); !own.empty()) return own;
+  return b.channel.empty() ? "Channel ?" : "Channel " + b.channel;
 }
 
 // 1.0 stations have letter channels (b, c, A) or none; 2.0 ones numbers.
@@ -154,31 +169,143 @@ json Settings(const State& s) {
 }
 }  // namespace
 
-Ui::Ui(int port) : client_(port) {
-  std::ifstream in(SettingsPath());
-  const json j = json::parse(in, nullptr, false);
-  if (j.is_object()) {
+// 518: the settings file's write time, to notice what the other window saved.
+static long long SettingsStamp() {
+  std::error_code ec;
+  const auto time = std::filesystem::last_write_time(SettingsPath(), ec);
+  return ec ? 0 : static_cast<long long>(time.time_since_epoch().count());
+}
+
+// 518: `first`: everything; later only what both windows share (the names, the window switch).
+void Ui::LoadSettings(bool first) {
+  json j;
+  {
+    std::ifstream in(SettingsPath());
+    j = json::parse(in, nullptr, false);
+  }
+  settingsStamp_ = SettingsStamp();
+  if (!j.is_object()) {
+    if (first && viewer::ImportLocalNames(&viewer::TheNames()) + viewer::ImportLocalParts(&viewer::ThePlan()) > 0) SaveSettings();
+    return;
+  }
+  if (first) {
     detail_ = j.value("advanced", false) ? viewer::Detail::Advanced : viewer::Detail::Basic;
     logs_.Filter().debug = j.value("debugLog", false);
   }
+  openWindowWithSteamVR_ = j.value("openWindowWithSteamVR", true);
+  TheUiScale().FromJson(j);  // 518: the desktop window's size (ui_scale.hpp)
+  std::map<std::string, std::string> names;
+  if (const auto it = j.find("names"); it != j.end() && it->is_object())
+    for (const auto& [serial, name] : it->items())
+      if (name.is_string()) names[serial] = name.get<std::string>();
+  viewer::TheNames().Replace(std::move(names));
+  if (const auto room = j.find("room"); room != j.end()) viewer::ThePlan().FromJson(*room);
+  // The first start with this file: what this PC's other tools already know.
+  int imported = 0;
+  if (first && !j.contains("names")) imported += viewer::ImportLocalNames(&viewer::TheNames());
+  if (first && !j.contains("room")) imported += viewer::ImportLocalParts(&viewer::ThePlan());
+  if (imported > 0) SaveSettings();
+}
+
+void Ui::FollowSettingsFile() {
+  if (now_ < nextSettingsCheck_) return;
+  nextSettingsCheck_ = now_ + 1.0;
+  if (ImGui::GetCurrentContext() && ImGui::IsAnyItemActive()) return;  // not under a field being typed in
+  if (SettingsStamp() != settingsStamp_) LoadSettings(false);
+}
+
+Ui::Ui(int port) : client_(port) {
+  LoadSettings(true);
   update_.Start();
   // OPENHOUSE_OVERLAY_PAGE (testing, with OPENHOUSE_OVERLAY_SNAPSHOT): the page shown first.
   if (const char* page = std::getenv("OPENHOUSE_OVERLAY_PAGE")) {
     const std::string p = page;
     page_ = p == "devices" ? Page::Devices : p == "bases" ? Page::Bases : p == "dongles" ? Page::Dongles : p == "map" ? Page::Map
           : p == "settings" ? Page::Settings : p == "debug" ? Page::Debug : p == "about" ? Page::About : Page::Overview;
+    if (p == "plan") {  // 518: the room map with the room plan's panel open, its first block chosen
+      page_ = Page::Map;
+      planOpen_ = true;
+      if (!viewer::ThePlan().blocks.empty()) viewer::ThePlan().selected = 0;
+    }
   }
 }
 
-void Ui::SaveSettings() const {
-  const json j = {{"advanced", detail_ == viewer::Detail::Advanced}, {"debugLog", const_cast<Ui*>(this)->logs_.Filter().debug}};
+void Ui::SaveSettings() {
+  // 518: on top of what is there (the other window's keys stay), written beside and renamed
+  // so the other window never reads half a file.
+  json j;
+  {
+    std::ifstream in(SettingsPath());
+    j = json::parse(in, nullptr, false);
+  }
+  if (!j.is_object()) j = json::object();
+  j["advanced"] = detail_ == viewer::Detail::Advanced;
+  j["debugLog"] = logs_.Filter().debug;
+  j["openWindowWithSteamVR"] = openWindowWithSteamVR_;
+  TheUiScale().ToJson(&j);  // 518
+  json names = json::object();
+  for (const auto& [serial, name] : viewer::TheNames().All()) names[serial] = name;
+  j["names"] = std::move(names);
+  j["room"] = viewer::ThePlan().ToJson();
   std::error_code ec;
   std::filesystem::create_directories(SettingsPath().parent_path(), ec);
-  std::ofstream(SettingsPath()) << j.dump(2) << "\n";
+  std::filesystem::path beside = SettingsPath();
+  beside += ".new";
+  {
+    std::ofstream out(beside);
+    out << j.dump(2) << "\n";
+  }
+  std::filesystem::rename(beside, SettingsPath(), ec);
+  if (ec) {  // can't replace it (the other window is reading): write it in place
+    std::ofstream(SettingsPath()) << j.dump(2) << "\n";
+    std::filesystem::remove(beside, ec);
+  }
+  settingsStamp_ = SettingsStamp();
 }
 
-void Ui::SetUpImGui(int k) {
+// 518: the user's own name for a device or base station, typed in place.
+void Ui::NameField(const std::string& serial, const char* hint) {
+  auto& names = viewer::TheNames();
+  const auto fill = [&] { std::snprintf(nameBuffer_, sizeof nameBuffer_, "%s", names.Of(serial).c_str()); };
+  if (nameFor_ != serial) { nameFor_ = serial; fill(); }
+  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 18);
+  ImGui::InputTextWithHint("Name", hint, nameBuffer_, sizeof nameBuffer_);
+  const bool active = ImGui::IsItemActive();
+  if (ImGui::IsItemDeactivatedAfterEdit()) {
+    if (names.Set(serial, nameBuffer_)) SaveSettings();
+    fill();
+  } else if (!active && names.Of(serial) != nameBuffer_) {
+    fill();  // the other window changed it
+  }
+  Tip("Your own name for it, shown everywhere. Empty: the usual one");
+}
+
+// 518: a driver that only streams its state (1.0.3 and older) answers no command.
+bool Ui::CommandsSupported() const {
+  return client_.Connected() && client_.HaveState() && client_.Current().settingsJson != "{}";
+}
+
+void Ui::NoCommandsNote() const {
+  if (client_.Connected() && client_.HaveState() && !CommandsSupported())
+    ImGui::TextColored(kWarn, "The driver running (v%s) only shows its state: buttons that change it need a newer one.",
+                       client_.Version().empty() ? "?" : client_.Version().c_str());
+}
+
+std::string Ui::Summary() const {
+  if (!client_.Connected()) return "openhouse: not connected to the driver";
+  int connected = 0, tracking = 0;
+  for (const auto& d : client_.Current().devices) {
+    connected += d.connected;
+    tracking += d.connected && d.state == "tracking";
+  }
+  char text[96];
+  std::snprintf(text, sizeof text, "openhouse: %d of %d devices tracking", tracking, connected);
+  return text;
+}
+
+void Ui::SetUpImGui(float k) {  // 518: float, and callable again
   ImGuiIO& io = ImGui::GetIO();
+  ImGui::GetStyle() = ImGuiStyle();  // 518: a second call starts from plain sizes, not from the scaled ones
   io.IniFilename = nullptr;
   io.Fonts->Clear();
   // ImGui's own pixel font: sharp only at whole multiples of its 13 px.
@@ -198,7 +325,7 @@ void Ui::SetUpImGui(int k) {
   style.FramePadding = ImVec2(8, 6);
   style.ItemSpacing = ImVec2(10, 8);
   style.WindowPadding = ImVec2(10, 10);
-  style.ScaleAllSizes(float(k));
+  style.ScaleAllSizes(k);
 }
 
 // A wide, tall button: the main actions, easy to hit with a laser pointer.
@@ -223,7 +350,12 @@ void Ui::Send(const std::string& text, const std::string& what) {
 
 void Ui::Poll(double now) {
   now_ = now;
+  FollowSettingsFile();  // 518
   client_.Poll(now);
+  viewer::TheTrace().Poll(client_.Connected() && client_.HaveState(), client_.Current());  // 518: trace mode's pen
+  if (TheVrView().TakeChanged()) SaveSettings();  // 518: a block moved by hand in VR
+  viewer::TheTracking().Poll(now, client_.Connected() && client_.HaveState(), client_.Current());  // 518: the tracking record
+  viewer::TheTracking().Notes(client_.Logs(), client_.LogsReceived(), client_.HaveState() ? client_.Current().time : 0);  // 518
   for (const auto& r : client_.TakeReplies()) {
     const auto it = pending_.find(r.id);
     const std::string what = it == pending_.end() ? "command" : it->second;
@@ -308,7 +440,7 @@ void Ui::Sidebar(float height) {
 }
 
 void Ui::RoomActions() {
-  const bool connected = client_.Connected();
+  const bool connected = CommandsSupported();  // 518: not a driver that only streams
   const bool recording = connected && Settings(client_.Current()).value("recording", false);
   ImGui::BeginDisabled(!connected);
   if (recording) {
@@ -492,7 +624,7 @@ void Ui::Overview() {
       ImGui::PushID(b.serial.c_str());
       ImGui::TableNextRow();
       ImGui::TableNextColumn();
-      const std::string name = b.channel.empty() ? "Channel ?" : "Channel " + b.channel;
+      const std::string name = BaseTitle(b);  // 518
       if (ImGui::Selectable(name.c_str(), false, ImGuiSelectableFlags_SpanAllColumns)) {
         selectedBase_ = b.serial;
         page_ = Page::Bases;
@@ -543,6 +675,9 @@ void Ui::Devices() {
   ImGui::PopFont();
   ImGui::TextDisabled("%s  %s", d->model.c_str(), d->serial.c_str());
   ImGui::Spacing();
+  NameField(d->serial, d->role == "controller" ? "e.g. Left hand" : "e.g. Left foot");  // 518
+  BodyPartField(*d);
+  ImGui::Spacing();
   if (BeginFacts("facts")) {
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
@@ -569,6 +704,8 @@ void Ui::Devices() {
     ImGui::Text("%s%s", BaseName(s, c.base).c_str(), used ? "" : " (unused)");
   }
   ImGui::SeparatorText("Actions");
+  NoCommandsNote();  // 518
+  ImGui::BeginDisabled(!CommandsSupported());
   const bool canBuzz = d->role != "hmd" && d->connected;
   ImGui::BeginDisabled(!canBuzz);
   if (BigButton("Vibrate")) Send(json{{"cmd", "identify"}, {"serial", d->serial}}.dump(), "Identify " + d->serial);
@@ -585,6 +722,7 @@ void Ui::Devices() {
   Tip("Off: the device stays connected but isn't tracked");
   if (changed)
     Send(json{{"cmd", "enable"}, {"serial", d->serial}, {"enabled", enabled}}.dump(), (enabled ? "Enable " : "Disable ") + d->serial);
+  ImGui::EndDisabled();  // 518: CommandsSupported
   ImGui::EndChild();
 }
 
@@ -599,7 +737,7 @@ void Ui::Bases() {
     ImGui::PushID(b.serial.c_str());
     Dot(BaseColor(b));
     char label[96];
-    std::snprintf(label, sizeof label, "%s\n%s  %s", b.channel.empty() ? "Channel ?" : ("Channel " + b.channel).c_str(),
+    std::snprintf(label, sizeof label, "%s\n%s  %s", BaseTitle(b).c_str(),  // 518
                   b.serial.c_str(), IsLh2(b) ? "2.0" : "1.0");
     if (ImGui::Selectable(label, selectedBase_ == b.serial, ImGuiSelectableFlags_None, ImVec2(0, ImGui::GetTextLineHeight() * 2.2f)))
       selectedBase_ = b.serial;
@@ -616,12 +754,15 @@ void Ui::Bases() {
   ImGui::PopFont();
   ImGui::TextDisabled("%s, Lighthouse %s", b->serial.c_str(), IsLh2(*b) ? "2.0" : "1.0");
   ImGui::Spacing();
+  NameField(b->serial, "e.g. Window high");  // 518
+  ImGui::Spacing();
   if (BeginFacts("facts")) {
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
     ImGui::TextDisabled("Placement");
     ImGui::TableNextColumn();
     ImGui::TextColored(BaseColor(*b), "%s", BaseStatus(*b, s.room.settleSigma).c_str());
+    Row("Channel", "%s", b->channel.empty() ? "?" : b->channel.c_str());  // 518: a named one's title has none
     Row("Seen", "%s", b->seen ? "Yes" : "No");
     Row("Uncertainty", "%.1f mm", b->sigma * 1000);
     Row("Keyframes", "%d", b->observations);
@@ -666,7 +807,9 @@ void Ui::Dongles() {
       ImGui::TextUnformatted(name.c_str());
     }
     ImGui::TableNextColumn();
+    ImGui::BeginDisabled(!CommandsSupported());  // 518
     if (ImGui::Button("Pair")) Send(json{{"cmd", "pair"}, {"receiver", serial}, {"seconds", 30}}.dump(), "Pairing on " + serial);
+    ImGui::EndDisabled();
     Tip("Pairing mode for 30 s. Hold the device's power button until it blinks");
     ImGui::PopID();
   }
@@ -678,15 +821,26 @@ void Ui::Map() {
   const State& s = client_.Current();
   const json st = Settings(s);
   const float bar = ImGui::GetFrameHeight() * 1.25f + ImGui::GetStyle().ItemSpacing.y;
-  ImGui::BeginChild("map", ImVec2(0, -bar), ImGuiChildFlags_Borders);
+  // 518: the room plan's panel takes the right of the map while it is open (and while tracing).
+  if (viewer::TheTrace().On()) planOpen_ = true;
+  const float planWidth = planOpen_ ? ImGui::GetFontSize() * 25 + ImGui::GetStyle().ItemSpacing.x : 0;
+  if (viewer::TheMapFocus().Panel(s, -bar)) SaveSettings();  // 518: the devices listed left of the map (map_list.hpp)
+  ImGui::BeginChild("map", ImVec2(-planWidth, -bar), ImGuiChildFlags_Borders);
   viewer::DrawMap(s);
   ImGui::EndChild();
+  if (planOpen_) {
+    ImGui::SameLine();
+    ImGui::BeginChild("plan", ImVec2(0, -bar), ImGuiChildFlags_Borders);
+    PlanPanel();
+    ImGui::EndChild();
+  }
 
   // Room learning: how many of the base stations seen are placed.
   int seen = 0, placed = 0;
   for (const auto& b : s.bases) { seen += b.seen; placed += b.seen && (b.origin || b.learned); }
   const float buttonWidth = ImGui::GetFontSize() * 12;
-  const float progressWidth = ImGui::GetContentRegionAvail().x - buttonWidth - ImGui::GetStyle().ItemSpacing.x;
+  const float listButton = ImGui::GetFontSize() * 7;  // 518: the list's switch, then two buttons
+  const float progressWidth = ImGui::GetContentRegionAvail().x - 2 * (buttonWidth + ImGui::GetStyle().ItemSpacing.x) - listButton - ImGui::GetStyle().ItemSpacing.x;
   char text[96];
   if (!client_.Connected()) std::snprintf(text, sizeof text, "Not connected");
   else if (seen == 0) std::snprintf(text, sizeof text, "No base stations seen");
@@ -695,6 +849,12 @@ void Ui::Map() {
   ImGui::PushStyleColor(ImGuiCol_PlotHistogram, color);
   ImGui::ProgressBar(seen ? float(placed) / float(seen) : 0.f, ImVec2(progressWidth, ImGui::GetFrameHeight() * 1.25f), text);
   ImGui::PopStyleColor();
+  ImGui::SameLine();
+  if (BigButton(viewer::TheMapFocus().open ? "Hide list" : "Devices", listButton)) viewer::TheMapFocus().open = !viewer::TheMapFocus().open;  // 518
+  Tip("The devices and base stations listed beside the map: click one and its links stay drawn");
+  ImGui::SameLine();
+  if (BigButton(planOpen_ ? "Close room plan" : "Room plan", buttonWidth)) planOpen_ = !planOpen_;  // 518
+  Tip("Your room in rough blocks and the player as a mannequin: what stands in a base station's way");
   ImGui::SameLine();
 
   const bool steamvr = st.value("steamvr", false);
@@ -733,9 +893,167 @@ void Ui::FloorCalibration() {
   }
 }
 
+// 518: the body part a device is worn on, for the player in pills on the room map.
+void Ui::BodyPartField(const Device& d) {
+  auto& plan = viewer::ThePlan();
+  const std::string current = plan.PartOf(d);
+  const char* shown = "None";
+  for (const auto& part : viewer::BodyParts())
+    if (current == part.id) shown = part.label;
+  ImGui::SetNextItemWidth(ImGui::GetFontSize() * 18);
+  if (ImGui::BeginCombo("Worn on", shown)) {
+    if (ImGui::Selectable("None", current.empty())) { plan.parts[d.serial] = "none"; SaveSettings(); }
+    for (const auto& part : viewer::BodyParts())
+      if (ImGui::Selectable(part.label, current == part.id)) { plan.parts[d.serial] = part.id; SaveSettings(); }
+    ImGui::EndCombo();
+  }
+  Tip("The room map draws the player as a mannequin from the devices that have a body part.\n"
+      "Until you choose, a tracker's part is read from its name (Hip, Foot L) or from Space Calibrator 518");
+}
+
+// 518: the room plan's panel beside the map (room_plan.hpp).
+void Ui::PlanPanel() {
+  auto& plan = viewer::ThePlan();
+  const State& s = client_.Current();
+  bool changed = false;
+  ImGui::PushFont(g_title);
+  ImGui::TextUnformatted("Room plan");
+  ImGui::PopFont();
+  ImGui::TextWrapped("Rough blocks for what stands in the room. A link drawn with gaps has a block, or the body, in its way.");
+  changed |= ImGui::Checkbox("Blocks", &plan.showBlocks);
+  ImGui::SameLine();
+  changed |= ImGui::Checkbox("Player", &plan.showPlayer);
+  Tip("A mannequin built from the devices that have a body part (Devices page, Worn on); trackers count as sitting on its front");
+
+  const std::string hadAnchor = plan.AnchorA();
+  if (!client_.Connected() || !plan.ChooseAnchors(s)) {
+    ImGui::TextDisabled("Needs two placed base stations.");
+    if (changed) SaveSettings();
+    return;
+  }
+  changed |= hadAnchor != plan.AnchorA();
+  const viewer::PlanFrame frame = plan.Frame(s);
+  const std::string nameA = BaseName(s, plan.AnchorA()), nameB = BaseName(s, plan.AnchorB());
+  if (!frame.valid) {
+    ImGui::TextColored(kWarn, "The plan hangs on %s and %s:", nameA.c_str(), nameB.c_str());
+    ImGui::TextColored(kWarn, "waiting for both to be placed.");
+    if (changed) SaveSettings();
+    return;
+  }
+
+  ImGui::SeparatorText("Floor");
+  if (frame.floorKnown) ImGui::Text("%.2f m under %s", frame.origin[1] - frame.floorY, nameA.c_str());
+  else ImGui::TextColored(kWarn, "Not set: guessed under the lowest device");
+  const Device* lowest = nullptr;
+  for (const auto& d : s.devices)
+    if (d.valid && d.connected && (!lowest || d.p[1] < lowest->p[1])) lowest = &d;
+  ImGui::BeginDisabled(!lowest);
+  if (BigButton("Floor = the lowest device", -1)) { plan.SetFloor(s, lowest->p[1]); changed = true; }
+  ImGui::EndDisabled();
+  Tip("Lay a controller or tracker on the floor, then press");
+
+  viewer::TheTracking().Panel(s);                        // 518: the tracking record (track_log_ui.hpp)
+  changed |= viewer::TheTrace().Panel(s, frame, nameB);  // 518: outlines traced by hand (trace_ui.hpp)
+  changed |= TheVrView().Panel();                        // 518: the plan inside VR (vr_view.hpp)
+
+  ImGui::SeparatorText("Blocks");
+  for (int i = 0; i < int(plan.blocks.size()); ++i) {
+    ImGui::PushID(i);
+    if (ImGui::Selectable(plan.blocks[size_t(i)].name.c_str(), plan.selected == i)) plan.selected = plan.selected == i ? -1 : i;
+    ImGui::PopID();
+  }
+  const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) / 2;
+  if (BigButton("Add block", half)) {
+    viewer::Block b;
+    b.name = "Block " + std::to_string(plan.blocks.size() + 1);
+    // In the middle of the base stations: about the middle of the room.
+    viewer::Vec3 middle{0, 0, 0};
+    int placed = 0;
+    for (const auto& base : s.bases)
+      if (base.placed) { for (size_t k = 0; k < 3; ++k) middle[k] += base.p[k]; ++placed; }
+    if (placed) {
+      for (auto& c : middle) c /= placed;
+      const viewer::Vec3 at = frame.ToPlan(middle);
+      b.x = at[0];
+      b.z = at[2];
+    }
+    plan.blocks.push_back(b);
+    plan.selected = int(plan.blocks.size()) - 1;
+    changed = true;
+  }
+  ImGui::SameLine();
+  const bool chosen = plan.selected >= 0 && plan.selected < int(plan.blocks.size());
+  ImGui::BeginDisabled(!chosen);
+  if (BigButton("Remove", half)) {
+    plan.blocks.erase(plan.blocks.begin() + plan.selected);
+    plan.selected = -1;
+    blockNameFor_ = -2;
+    changed = true;
+  }
+  ImGui::EndDisabled();
+
+  if (plan.selected >= 0 && plan.selected < int(plan.blocks.size())) {
+    viewer::Block& b = plan.blocks[size_t(plan.selected)];
+    ImGui::Spacing();
+    if (blockNameFor_ != plan.selected) {
+      blockNameFor_ = plan.selected;
+      std::snprintf(blockName_, sizeof blockName_, "%s", b.name.c_str());
+    }
+    const float width = ImGui::GetFontSize() * 11;
+    ImGui::SetNextItemWidth(width);
+    ImGui::InputTextWithHint("Name", "e.g. Bed", blockName_, sizeof blockName_);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+      b.name = blockName_[0] ? blockName_ : "Block";
+      changed = true;
+    }
+    // Dragged left and right; the map follows while dragging, saved when let go.
+    const auto drag = [&](const char* label, double* value, double low, double high, float speed, const char* format, const char* tip) {
+      float v = float(*value);
+      ImGui::SetNextItemWidth(width);
+      if (ImGui::DragFloat(label, &v, speed, float(low), float(high), format, ImGuiSliderFlags_AlwaysClamp)) *value = v;
+      if (ImGui::IsItemDeactivatedAfterEdit()) changed = true;
+      Tip(tip);
+    };
+    drag(("Toward " + nameB + "##z").c_str(), &b.z, -20, 20, 0.01f, "%.2f m", "Its middle, along the line between the two base stations the plan hangs on");
+    drag("Sideways##x", &b.x, -20, 20, 0.01f, "%.2f m", "Its middle, across that line");
+    drag("Above the floor", &b.bottom, 0, 4, 0.01f, "%.2f m", "Its underside: 0 stands on the floor, more hangs (a shelf, a lamp)");
+    drag("Width", &b.w, 0.05, 10, 0.01f, "%.2f m", "Drag to change");
+    drag("Depth", &b.d, 0.05, 10, 0.01f, "%.2f m", "Drag to change");
+    drag("Height", &b.h, 0.05, 4, 0.01f, "%.2f m", "Drag to change");
+    drag("Turned", &b.yawDeg, -180, 180, 1.f, "%.0f deg", "About the vertical");
+
+    // Carried there: under a device held where the block stands.
+    const Device* target = nullptr;
+    for (const auto& d : s.devices)
+      if (d.valid && d.connected && (d.serial == moveTo_ || (!target && moveTo_.empty()))) target = &d;
+    ImGui::SetNextItemWidth(width);
+    if (ImGui::BeginCombo("##device", target ? DeviceName(*target).c_str() : "No device")) {
+      for (const auto& d : s.devices)
+        if (d.valid && d.connected && ImGui::Selectable((DeviceName(d) + "##" + d.serial).c_str(), target == &d)) moveTo_ = d.serial;
+      ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!target);
+    if (ImGui::Button("Put it under")) {
+      const viewer::Vec3 at = frame.ToPlan(target->p);
+      b.x = at[0];
+      b.z = at[2];
+      changed = true;
+    }
+    ImGui::EndDisabled();
+    Tip("Hold that device over the middle of the furniture, then press");
+  }
+  if (changed) SaveSettings();
+}
+
 void Ui::SettingsPage() {
   Title("Settings");
   if (!client_.Connected() || !client_.HaveState()) { ImGui::TextDisabled("Not connected"); return; }
+  if (!CommandsSupported()) {  // 518: its settings aren't sent either
+    NoCommandsNote();
+    ImGui::TextDisabled("Its settings are on SteamVR's own settings page (openhouse).");
+    return;
+  }
   const json st = Settings(client_.Current());
   const bool steamvr = st.value("steamvr", false);
   auto set = [&](const char* key, const json& value, const std::string& what) {
@@ -819,6 +1137,15 @@ void Ui::About() {
     ImGui::SameLine();
   }
   if (BigButton("Open GitHub Releases")) UpdateCheck::OpenReleasesPage();
+  // 518: the desktop window beside the dashboard overlay.
+  ImGui::SeparatorText("Desktop window");
+  if (ImGui::Checkbox("Open it when SteamVR starts", &openWindowWithSteamVR_)) SaveSettings();
+  Tip("The same pages in a window on the desktop, opened with each SteamVR session and closed with it");
+  if (TheUiScale().Panel()) SaveSettings();  // 518: how large that window draws (ui_scale.hpp)
+  if (inVR_) {
+    if (BigButton("Open desktop window")) openWindow_ = true;
+    Tip("Also: a click on the openhouse icon beside the clock");
+  }
   if (!inVR_) {
     ImGui::Spacing();
     if (BigButton("Quit")) quit_ = true;

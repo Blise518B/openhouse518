@@ -3,8 +3,16 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <imgui.h>
 #include <string>
+#include <vector>
+
+#include "map_list.hpp"   // 518
+#include "names.hpp"      // 518
+#include "room_plan.hpp"  // 518
+#include "trace_ui.hpp"   // 518
+#include "track_log_ui.hpp"  // 518
 
 namespace openhouse::viewer {
 namespace {
@@ -20,12 +28,14 @@ std::string Short(const std::string& serial) {
 }
 
 std::string BaseLabel(const State& s, const std::string& serial) {
+  if (const std::string& own = TheNames().Of(serial); !own.empty()) return own;  // 518
   for (const auto& b : s.bases)
     if (b.serial == serial && !b.channel.empty()) return "ch " + b.channel + " (" + Short(serial) + ")";
   return Short(serial);
 }
 
 std::string DeviceName(const Device& d) {
+  if (const std::string& own = TheNames().Of(d.serial); !own.empty()) return own;  // 518
   std::string kind = d.role == "hmd" ? "Headset" : d.role == "controller" ? "Controller" : "Tracker";
   if (d.hand == "left_hand") kind += " (left)";
   else if (d.hand == "right_hand") kind += " (right)";
@@ -229,8 +239,8 @@ struct Camera {
   double yaw = 0.6, pitch = 0.55, distance = 7;
   V3 target{0, 1, 0};
   ImVec2 origin, size;
-  // false when behind the camera.
-  bool Project(const V3& p, ImVec2* out) const {
+  // false when behind the camera. 518: *scale, pixels a metre spans at that point.
+  bool Project(const V3& p, ImVec2* out, float* scale = nullptr) const {
     const double cy = std::cos(yaw), sy = std::sin(yaw), cp = std::cos(pitch), sp = std::sin(pitch);
     const V3 eye{target[0] + distance * cp * sy, target[1] + distance * sp, target[2] + distance * cp * cy};
     // camera basis: forward toward target
@@ -247,6 +257,7 @@ struct Camera {
     const double x = d[0] * r[0] + d[1] * r[1] + d[2] * r[2], y = d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
     const double focal = std::min(size.x, size.y) * 1.1;
     *out = ImVec2(float(origin.x + size.x / 2 + focal * x / z), float(origin.y + size.y / 2 - focal * y / z));
+    if (scale) *scale = float(focal / z);
     return true;
   }
 };
@@ -254,6 +265,133 @@ struct Camera {
 void Line3(ImDrawList* draw, const Camera& cam, const V3& a, const V3& b, ImU32 color, float width = 1) {
   ImVec2 pa, pb;
   if (cam.Project(a, &pa) && cam.Project(b, &pb)) draw->AddLine(pa, pb, color, width);
+}
+
+// ---- 518: the links between a device and its base stations ----
+// One link: a base station in the device's filter (what it tracks from), or one that only
+// lights it. Drawn as a line on the map and listed in the tooltip.
+struct Link {
+  const Device* device = nullptr;
+  const Base* base = nullptr;
+  bool used = false, primary = false;
+  double sensors = 0;  // of the device, lit by the base, in the last half second
+  int frames = 0;
+  std::string behind;  // what of the room plan stands between them: a block, "the body"; "" nothing
+};
+
+// A line with gaps: a link the room plan says is blocked.
+void DashedLine3(ImDrawList* draw, const Camera& cam, const V3& a, const V3& b, ImU32 color, float width) {
+  const double length = std::sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]) + (b[2] - a[2]) * (b[2] - a[2]));
+  const int pieces = std::max(2, int(length / 0.12));
+  for (int k = 0; k < pieces; k += 2) {
+    const double t0 = double(k) / pieces, t1 = double(k + 1) / pieces;
+    Line3(draw, cam, {a[0] + (b[0] - a[0]) * t0, a[1] + (b[1] - a[1]) * t0, a[2] + (b[2] - a[2]) * t0},
+          {a[0] + (b[0] - a[0]) * t1, a[1] + (b[1] - a[1]) * t1, a[2] + (b[2] - a[2]) * t1}, color, width);
+  }
+}
+
+// The room plan's blocks: see-through faces, far ones first, then their edges and names.
+void DrawBlocks(ImDrawList* draw, const Camera& cam, const RoomPlan& plan, const PlanFrame& frame) {
+  struct Face { ImVec2 corner[4]; float depth; ImU32 color; };
+  std::vector<Face> faces;
+  static const int kFaces[6][4] = {{0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7}};
+  for (size_t i = 0; i < plan.blocks.size(); ++i) {
+    const auto corners = plan.Corners(plan.blocks[i], frame);
+    ImVec2 at[8];
+    float scale[8];
+    bool all = true;
+    for (int k = 0; k < 8; ++k) all = cam.Project(corners[size_t(k)], &at[k], &scale[k]) && all;
+    if (!all) continue;  // partly behind the camera: left out rather than drawn wrong
+    const bool chosen = int(i) == plan.selected;
+    const ImU32 fill = chosen ? IM_COL32(255, 220, 140, 46) : IM_COL32(150, 170, 200, 34);
+    for (const auto& f : kFaces) {
+      Face face;
+      float nearness = 0;
+      for (int k = 0; k < 4; ++k) { face.corner[k] = at[f[k]]; nearness += scale[f[k]]; }
+      face.depth = nearness;  // a bigger scale is nearer
+      face.color = fill;
+      faces.push_back(face);
+    }
+  }
+  std::sort(faces.begin(), faces.end(), [](const Face& a, const Face& b) { return a.depth < b.depth; });
+  for (const auto& face : faces) draw->AddConvexPolyFilled(face.corner, 4, face.color);
+  for (size_t i = 0; i < plan.blocks.size(); ++i) {
+    const auto corners = plan.Corners(plan.blocks[i], frame);
+    const bool chosen = int(i) == plan.selected;
+    const ImU32 edge = chosen ? IM_COL32(255, 220, 140, 255) : IM_COL32(150, 170, 200, 200);
+    for (int k = 0; k < 4; ++k) {
+      Line3(draw, cam, corners[size_t(k)], corners[size_t((k + 1) % 4)], edge, chosen ? 2.f : 1.2f);
+      Line3(draw, cam, corners[size_t(k) + 4], corners[size_t((k + 1) % 4) + 4], edge, chosen ? 2.f : 1.2f);
+      Line3(draw, cam, corners[size_t(k)], corners[size_t(k) + 4], edge, chosen ? 2.f : 1.2f);
+    }
+    V3 top{0, 0, 0};
+    for (int k = 4; k < 8; ++k) for (int c = 0; c < 3; ++c) top[size_t(c)] += corners[size_t(k)][size_t(c)] / 4;
+    ImVec2 p;
+    if (cam.Project(top, &p)) {
+      const ImVec2 text = ImGui::CalcTextSize(plan.blocks[i].name.c_str());
+      draw->AddText({p.x - text.x / 2, p.y - text.y / 2}, edge, plan.blocks[i].name.c_str());
+    }
+  }
+}
+
+// The player: each pill a thick line with round ends, as wide as it is at that distance.
+void DrawPlayer(ImDrawList* draw, const Camera& cam, const std::vector<Pill>& pills) {
+  const ImU32 body = IM_COL32(120, 200, 255, 95), rim = IM_COL32(120, 200, 255, 190);
+  for (const auto& pill : pills) {
+    ImVec2 a, b;
+    float sa = 0, sb = 0;
+    if (!cam.Project(pill.a, &a, &sa) || !cam.Project(pill.b, &b, &sb)) continue;
+    const float ra = std::max(1.5f, float(pill.radius) * sa), rb = std::max(1.5f, float(pill.radius) * sb);
+    draw->AddLine(a, b, body, ra + rb);
+    draw->AddCircleFilled(a, ra, body);
+    draw->AddCircleFilled(b, rb, body);
+    draw->AddCircle(a, ra, rim);
+    draw->AddCircle(b, rb, rim);
+  }
+}
+
+const Base* FindBase(const State& s, const std::string& serial) {
+  for (const auto& b : s.bases)
+    if (b.serial == serial) return &b;
+  return nullptr;
+}
+
+// Every link of one device (base == nullptr) or of one base station (device == nullptr).
+std::vector<Link> Links(const State& s, const Device* device, const Base* base) {
+  std::vector<Link> links;
+  for (const auto& d : s.devices) {
+    if (device && &d != device) continue;
+    if (!d.connected) continue;
+    auto add = [&](const std::string& serial) -> Link* {
+      for (auto& l : links)
+        if (l.device == &d && l.base->serial == serial) return &l;
+      const Base* b = FindBase(s, serial);
+      if (!b || (base && b != base)) return nullptr;
+      links.push_back({&d, b});
+      return &links.back();
+    };
+    for (const auto& serial : d.bases)
+      if (Link* l = add(serial)) { l->used = true; l->primary = serial == d.primary; }
+    for (const auto& c : d.coverage)
+      if (c.frames > 0)
+        if (Link* l = add(c.base)) { l->sensors = c.sensors; l->frames = c.frames; }
+  }
+  return links;
+}
+
+// Green: tracked from and well lit. Amber: tracked from, little light. Grey: tracked from, no
+// light now (a slot held for it). Blue: lights the device, not one of its four.
+ImVec4 LinkColor(const Link& l) {
+  if (!l.used) return kInfo;
+  if (l.frames > 0 && l.sensors >= 3) return kGood;
+  if (l.frames > 0) return kWarn;
+  return kOff;
+}
+
+const char* LinkText(const Link& l) {
+  if (l.primary) return "main";
+  if (!l.used) return "lights it, not used";
+  return l.frames > 0 ? "used" : "used, no light now";
 }
 }  // namespace
 
@@ -292,6 +430,68 @@ void DrawMap(const State& s) {
   }
   if (ImGui::IsItemHovered() && io.MouseWheel != 0) cam.distance = std::clamp(cam.distance * std::pow(0.88, io.MouseWheel), 0.5, 60.0);
 
+  // 518: the device or base station under the mouse, and the one clicked: its links stay drawn
+  // until it is clicked again (or empty floor is).
+  std::string& pinned = TheMapFocus().pinned;  // 518: the list beside the map pins it too (map_list.hpp)
+  static ImVec2 pressedAt;
+  // OPENHOUSE_OVERLAY_FOCUS=<serial> (testing, with OPENHOUSE_OVERLAY_SNAPSHOT): the one clicked.
+  static bool focusFromEnvironment = false;
+  if (!focusFromEnvironment) {
+    focusFromEnvironment = true;
+    if (const char* serial = std::getenv("OPENHOUSE_OVERLAY_FOCUS")) pinned = serial;
+  }
+  std::string under;
+  {
+    const float reach = ImGui::GetFontSize() * 1.2f;
+    float best = reach * reach;
+    const auto consider = [&](const V3& p, const std::string& serial) {
+      ImVec2 at;
+      if (!cam.Project(p, &at)) return;
+      const float dx = at.x - io.MousePos.x, dy = at.y - io.MousePos.y;
+      if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; under = serial; }
+    };
+    if (ImGui::IsItemHovered()) {
+      for (const auto& d : s.devices) if (d.valid && d.connected) consider(d.p, d.serial);
+      for (const auto& b : s.bases) if (b.placed) consider(b.p, b.serial);
+    }
+    if (ImGui::IsItemActivated()) pressedAt = io.MousePos;
+    if (ImGui::IsItemDeactivated() && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+      const float dx = io.MousePos.x - pressedAt.x, dy = io.MousePos.y - pressedAt.y;
+      if (dx * dx + dy * dy < 16) pinned = under == pinned ? std::string() : under;  // a click, not a drag
+    }
+  }
+  const std::string& listed = TheMapFocus().hovered;  // 518: the one pointed at in the list
+  const std::string& focus = !under.empty() ? under : !listed.empty() ? listed : pinned;
+  const Device* focusDevice = nullptr;
+  const Base* focusBase = nullptr;
+  if (!focus.empty()) {
+    for (const auto& d : s.devices) if (d.serial == focus && d.valid && d.connected) focusDevice = &d;
+    if (const Base* b = focusDevice ? nullptr : FindBase(s, focus); b && b->placed) focusBase = b;
+  }
+  // 518: the room plan (room_plan.hpp): its blocks and the player, and what of them stands
+  // between a device and a base station.
+  RoomPlan& plan = ThePlan();
+  const PlanFrame planFrame = plan.Frame(s);
+  const std::vector<Pill> pills = plan.showPlayer ? plan.Player(s) : std::vector<Pill>();
+  std::vector<Link> links = focusDevice || focusBase ? Links(s, focusDevice, focusBase) : std::vector<Link>();
+  bool anyBehind = false;
+  for (auto& l : links) {
+    if (l.device->valid && l.base->placed) l.behind = plan.Blocking(planFrame, pills, l.base->p, *l.device);
+    anyBehind |= !l.behind.empty();
+  }
+  {  // 518: the list beside the map says the same in words (map_list.hpp)
+    auto& rows = TheMapFocus().Rows(focusDevice || focusBase ? focus : std::string(), links.size());
+    for (size_t i = 0; i < links.size(); ++i) {
+      const Link& l = links[i];
+      rows[i].name = focusDevice ? BaseLabel(s, l.base->serial) : DeviceName(*l.device);
+      rows[i].text = LinkText(l);
+      rows[i].sensors = l.frames > 0 ? l.sensors : -1;
+      rows[i].behind = l.behind;
+      rows[i].color = LinkColor(l);
+    }
+  }
+  const ImU32 ring = IM_COL32(255, 255, 255, 230);
+
   const ImVec2 end(cam.origin.x + cam.size.x, cam.origin.y + cam.size.y);
   draw->AddRectFilled(cam.origin, end, IM_COL32(18, 21, 26, 255), 4);
   draw->PushClipRect(cam.origin, end, true);
@@ -299,12 +499,30 @@ void DrawMap(const State& s) {
   // isn't known here, so it is only a reference for direction and scale (1 m).
   double floorY = cam.target[1] - 1.5;
   for (const auto& d : s.devices) if (d.valid) floorY = std::min(floorY, d.p[1] - 0.2);
+  if (planFrame.valid && planFrame.floorKnown) floorY = planFrame.floorY;  // 518: the floor the user set
   const int half = 6;
   const double gx = std::round(cam.target[0]), gz = std::round(cam.target[2]);
   for (int k = -half; k <= half; ++k) {
     const ImU32 c = k == 0 ? IM_COL32(70, 78, 90, 255) : IM_COL32(40, 45, 52, 255);
     Line3(draw, cam, {gx + k, floorY, gz - half}, {gx + k, floorY, gz + half}, c);
     Line3(draw, cam, {gx - half, floorY, gz + k}, {gx + half, floorY, gz + k}, c);
+  }
+  // 518: the room plan, then the links of the one in focus, under the markers. Thick: the main
+  // base station. With gaps: the plan has something in the way.
+  // 518: what else draws on the map, through the camera (map_view.hpp): the tracking record
+  // under the plan (track_log_ui.hpp), traced outlines over it (trace_ui.hpp).
+  const MapView mapView{&cam, [](const void* c, const V3& p, ImVec2* out) { return static_cast<const Camera*>(c)->Project(p, out); }};
+  TheTracking().Draw(draw, mapView, planFrame, s, ImGui::IsItemHovered());
+  if (plan.showBlocks && planFrame.valid) DrawBlocks(draw, cam, plan, planFrame);
+  DrawPlayer(draw, cam, pills);
+  TheTrace().Draw(draw, mapView, planFrame);
+  for (const auto& l : links) {
+    if (!l.device->valid || !l.base->placed) continue;
+    ImVec4 color = LinkColor(l);
+    if (!l.used || l.frames == 0) color.w = 0.6f;
+    const float width = l.primary ? 3.5f : l.used ? 2.f : 1.f;
+    if (l.behind.empty()) Line3(draw, cam, l.device->p, l.base->p, U32(color), width);
+    else DashedLine3(draw, cam, l.device->p, l.base->p, U32(color), width);
   }
   // Base stations: a small pyramid along the direction they sweep (-z of the base).
   for (const auto& b : s.bases) {
@@ -321,8 +539,10 @@ void DrawMap(const State& s) {
     Line3(draw, cam, tip, {tip[0], floorY, tip[2]}, IM_COL32(60, 66, 76, 255));  // drop line: height at a glance
     ImVec2 p;
     if (cam.Project(tip, &p)) {
-      const std::string label = b.channel.empty() ? Short(b.serial) : "ch " + b.channel;
+      const std::string& own = TheNames().Of(b.serial);  // 518
+      const std::string label = !own.empty() ? own : b.channel.empty() ? Short(b.serial) : "ch " + b.channel;
       draw->AddText({p.x + 8, p.y - 16}, IM_COL32(220, 222, 226, 255), label.c_str());
+      if (&b == focusBase) draw->AddCircle(p, 9.f, ring, 0, 2.f);  // 518
     }
   }
   // Devices: a dot and their own axes (red x, green y, blue z), 10 cm.
@@ -337,11 +557,57 @@ void DrawMap(const State& s) {
     if (cam.Project(d.p, &p)) {
       draw->AddCircleFilled(p, d.role == "hmd" ? 6.f : 4.5f, U32(col));
       draw->AddText({p.x + 8, p.y - 6}, IM_COL32(200, 204, 210, 255), DeviceName(d).c_str());
+      if (&d == focusDevice) draw->AddCircle(p, 9.f, ring, 0, 2.f);  // 518
     }
   }
   draw->PopClipRect();
   draw->AddText({cam.origin.x + 8, cam.origin.y + 6}, IM_COL32(140, 146, 154, 255),
                 "Drag: orbit   Right-drag: pan   Scroll: zoom   Double-click: fit   (1 m grid)");
+  // 518: what the links mean, and who they join, by name.
+  const float line = ImGui::GetTextLineHeightWithSpacing();
+  draw->AddText({cam.origin.x + 8, cam.origin.y + 6 + line}, IM_COL32(140, 146, 154, 255),
+                "Point at a device or base station: what it tracks from. Click: keep it shown");
+  if (focusDevice || focusBase) {
+    float x = cam.origin.x + 8;
+    const float y = end.y - line - 4;
+    const auto key = [&](const ImVec4& color, const char* text) {
+      draw->AddText({x, y}, U32(color), text);
+      x += ImGui::CalcTextSize(text).x + ImGui::GetFontSize() * 1.5f;
+    };
+    key(kGood, "tracked from");
+    key(kWarn, "little light");
+    key(kOff, "no light now");
+    key(kInfo, "lights it, not used");
+    if (anyBehind) key(ImVec4(0.78f, 0.80f, 0.84f, 1), "- - -  something in the way");
+  }
+  if (!under.empty() && (focusDevice || focusBase)) {
+    // An unnamed device beside others of its kind: its serial tells them apart.
+    const auto deviceLabel = [](const Device& d) {
+      return TheNames().Of(d.serial).empty() ? DeviceName(d) + " " + Short(d.serial) : DeviceName(d);
+    };
+    ImGui::BeginTooltip();
+    if (focusDevice) {
+      ImGui::TextUnformatted(DeviceName(*focusDevice).c_str());
+      ImGui::TextDisabled("%s", focusDevice->serial.c_str());
+      StateText(*focusDevice);
+    } else {
+      ImGui::TextUnformatted(BaseLabel(s, focusBase->serial).c_str());
+      ImGui::TextDisabled("%s", focusBase->serial.c_str());
+    }
+    ImGui::Separator();
+    if (links.empty()) ImGui::TextDisabled("%s", focusDevice ? "No base station yet" : "No device uses or sees it");
+    for (const auto& l : links) {
+      ImGui::TextColored(LinkColor(l), "%s", focusDevice ? BaseLabel(s, l.base->serial).c_str() : deviceLabel(*l.device).c_str());
+      ImGui::SameLine();
+      if (l.frames > 0) ImGui::TextDisabled("%s, %.1f sensors", LinkText(l), l.sensors);
+      else ImGui::TextDisabled("%s", LinkText(l));
+      if (!l.behind.empty()) {
+        ImGui::SameLine();
+        ImGui::TextColored(kWarn, "behind %s", l.behind.c_str());
+      }
+    }
+    ImGui::EndTooltip();
+  }
 }
 
 }  // namespace openhouse::viewer

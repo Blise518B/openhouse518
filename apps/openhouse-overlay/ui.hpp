@@ -17,14 +17,23 @@ class Ui {
  public:
   explicit Ui(int port);
   // k: the pixel font at 13 * k px (sharp only at whole multiples), sizes to match.
-  static void SetUpImGui(int k);
+  // 518: any k, and again whenever the desktop window's size changes (ui_scale.hpp).
+  static void SetUpImGui(float k);
   void SetLogo(uint64_t texture) { logo_ = texture; }  // an ImTextureID (GL texture)
   void SetInVR(bool inVR) { inVR_ = inVR; }
 
   void Poll(double now);                // telemetry, replies
   void Draw(float width, float height);  // one frame, inside ImGui::NewFrame/Render
   bool QuitRequested() const { return quit_; }
-  void SaveSettings() const;
+  void SaveSettings();
+  // 518: the desktop window beside the dashboard overlay (tray.hpp): whether SteamVR's start
+  // opens it, a click on "Open desktop window" since the last call, and the tray icon's tip.
+  bool OpenWindowWithSteamVR() const { return openWindowWithSteamVR_; }
+  bool TakeOpenWindowRequest() { const bool asked = openWindow_; openWindow_ = false; return asked; }
+  std::string Summary() const;
+  // 518: the driver's state, for the dashboard overlay's loop (vr_view.hpp).
+  bool Connected() const { return client_.Connected() && client_.HaveState(); }
+  const viewer::State& Current() const { return client_.Current(); }
 
  private:
   enum class Page { Overview, Devices, Bases, Dongles, Map, Settings, Debug, About };
@@ -65,6 +74,26 @@ class Ui {
   double toastUntil_ = 0, now_ = 0;
   uint64_t logo_ = 0;
   bool inVR_ = false, quit_ = false;
+
+  // 518: names (names.hpp), the settings file shared with the other window, old drivers.
+  void LoadSettings(bool first);
+  void FollowSettingsFile();  // the names the other window saved
+  void NameField(const std::string& serial, const char* hint);
+  bool CommandsSupported() const;  // false for a driver that only streams (1.0.3 and older)
+  void NoCommandsNote() const;
+  bool openWindowWithSteamVR_ = true, openWindow_ = false;
+  std::string nameFor_;  // the serial the name field edits
+  char nameBuffer_[64] = "";
+  double nextSettingsCheck_ = 0;
+  long long settingsStamp_ = 0;  // the settings file's write time when last read or written
+
+  // 518: the room plan (room_plan.hpp): its panel beside the map, the body part a device is on.
+  void PlanPanel();
+  void BodyPartField(const viewer::Device& d);
+  bool planOpen_ = false;
+  std::string moveTo_;        // the device "Put it under" names
+  int blockNameFor_ = -2;     // the block the name field edits
+  char blockName_[48] = "";
 };
 
 }  // namespace openhouse::overlay

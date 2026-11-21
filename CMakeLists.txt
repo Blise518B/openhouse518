@@ -312,7 +312,20 @@ if(LH_BUILD_VIEWER)
       add_executable(openhouse-overlay WIN32 apps/openhouse-overlay/main.cpp apps/openhouse-overlay/ui.cpp
                      apps/openhouse-overlay/openvr_runtime.cpp apps/openhouse-overlay/update_check.cpp
                      apps/openhouse-overlay/telemetry_client.cpp apps/openhouse-overlay/log_view.cpp
-                     apps/openhouse-overlay/views.cpp)
+                     apps/openhouse-overlay/views.cpp
+                     # 518: names, the tray icon and desktop window, SteamVR's start
+                     apps/openhouse-overlay/names.cpp apps/openhouse-overlay/tray.cpp
+                     apps/openhouse-overlay/steamvr_app.cpp apps/openhouse-overlay/room_plan.cpp
+                     # 518: the player's body, the list beside the map, the window's size
+                     apps/openhouse-overlay/body_model.cpp apps/openhouse-overlay/map_list.cpp
+                     apps/openhouse-overlay/ui_scale.cpp
+                     # 518: outlines traced by hand (trace mode)
+                     apps/openhouse-overlay/outline.cpp apps/openhouse-overlay/trace_ui.cpp
+                     apps/openhouse-overlay/trace_input.cpp
+                     # 518: the room plan inside VR
+                     apps/openhouse-overlay/vr_scene.cpp apps/openhouse-overlay/vr_view.cpp
+                     # 518: the tracking record
+                     apps/openhouse-overlay/track_log.cpp apps/openhouse-overlay/track_log_ui.cpp)
       target_include_directories(openhouse-overlay PRIVATE src ${OPENVR_INCLUDE_DIR})
       target_link_libraries(openhouse-overlay PRIVATE lh_common lh_report lh_imgui nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
       if(WIN32)
@@ -321,7 +334,31 @@ if(LH_BUILD_VIEWER)
       if(MSVC)
         target_link_options(openhouse-overlay PRIVATE /ENTRY:mainCRTStartup)  # a GUI app with main()
       endif()
+      if(WIN32)  # 518: the program's own icon
+        target_sources(openhouse-overlay PRIVATE packaging/windows/icon.rc)
+      endif()
       install(TARGETS openhouse-overlay RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+      # 518: the outline recorder's own test (build-518.bat test): no ImGui, no OpenVR, no driver
+      add_executable(openhouse518-outline-test EXCLUDE_FROM_ALL apps/openhouse-overlay/outline.cpp
+                     apps/openhouse-overlay/outline_test.cpp)
+      target_link_libraries(openhouse518-outline-test PRIVATE nlohmann_json::nlohmann_json)
+      add_executable(openhouse518-scene-test EXCLUDE_FROM_ALL apps/openhouse-overlay/outline.cpp
+                     apps/openhouse-overlay/room_plan.cpp apps/openhouse-overlay/vr_scene.cpp
+                     apps/openhouse-overlay/body_model.cpp apps/openhouse-overlay/names.cpp
+                     apps/openhouse-overlay/vr_scene_test.cpp)
+      target_include_directories(openhouse518-scene-test PRIVATE src)
+      target_link_libraries(openhouse518-scene-test PRIVATE lh_common nlohmann_json::nlohmann_json)
+      add_executable(openhouse518-track-test EXCLUDE_FROM_ALL apps/openhouse-overlay/outline.cpp
+                     apps/openhouse-overlay/room_plan.cpp apps/openhouse-overlay/track_log.cpp
+                     apps/openhouse-overlay/body_model.cpp apps/openhouse-overlay/names.cpp
+                     apps/openhouse-overlay/track_log_test.cpp)
+      target_include_directories(openhouse518-track-test PRIVATE src)
+      target_link_libraries(openhouse518-track-test PRIVATE lh_common nlohmann_json::nlohmann_json)
+      add_executable(openhouse518-body-test EXCLUDE_FROM_ALL apps/openhouse-overlay/outline.cpp
+                     apps/openhouse-overlay/room_plan.cpp apps/openhouse-overlay/body_model.cpp
+                     apps/openhouse-overlay/names.cpp apps/openhouse-overlay/body_model_test.cpp)
+      target_include_directories(openhouse518-body-test PRIVATE src)
+      target_link_libraries(openhouse518-body-test PRIVATE lh_common nlohmann_json::nlohmann_json)
     endif()
     # openhouse-compare: openhouse and SteamVR's own driver tracking side by side
     if(OPENVR_INCLUDE_DIR AND LH_BUILD_USB)
