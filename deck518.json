@@ -1,0 +1,13 @@
+{
+  "deck518": 1,
+  "id": "openhouse518",
+  "name": "openhouse 518",
+  "desc": "Fork of openhouse's overlay: your own names for trackers and base stations, what each tracker tracks from on the room map, the room in rough blocks and the player in pills",
+  "category": "VR / SteamVR",
+  "icon": "packaging/windows/openhouse518.ico",
+  "process_names": ["openhouse-overlay"],
+  "machines": ["gaming-pc"],
+  "entries": [
+    {"label": "Desktop window", "kind": "exe", "path": "dist/openhouse518/openhouse-overlay.exe", "args": ["--desktop"]}
+  ]
+}
