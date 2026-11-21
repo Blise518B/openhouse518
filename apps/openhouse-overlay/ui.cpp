@@ -1076,7 +1076,10 @@ void Ui::SettingsPage() {
   slider("positionSmoothingMs", "Position smoothing", "Higher is steadier, lower reacts faster");
   slider("rotationSmoothingMs", "Rotation smoothing", "Higher is steadier, lower reacts faster");
   toggle("predictWithAcceleration", "Acceleration prediction", "Uses acceleration to predict motion. Less lag on fast moves");
-  toggle("hideLostDevices", "Hide lost devices", "Hides devices no base station sees instead of freezing them in place");
+  // 518: upstream dropped this setting and made hiding permanent (4d771af); openhouse518's driver keeps it
+  // (driver-518/keep-lost-devices-in-place.patch), off by default. A driver without it answers "unknown setting".
+  toggle("hideLostDevices", "Hide lost devices",
+         "Off: a device no base station sees stays where it was last seen. On: it is hidden until one sees it again, as with SteamVR's own driver");
   ImGui::SeparatorText("Mixed basestations (experimental)");
   toggle("mixedLight", "Enabled", "Track with 1.0 and 2.0 base stations at the same time");
   ImGui::BeginDisabled(!st.value("mixedLight", false));

@@ -1,0 +1,21 @@
+diff --git a/src/transport/usb/usb_transport.cpp b/src/transport/usb/usb_transport.cpp
+index 95f49b5..8b8e657 100644
+--- a/src/transport/usb/usb_transport.cpp
++++ b/src/transport/usb/usb_transport.cpp
+@@ -983,6 +983,16 @@ void UsbTransport::Run() {
+                 o.disconnected = true;
+                 break;
+               }
++              // 518: the check's question (device info, 0x83, on a second handle) leaves a device that
++              // just came back sending no light at all until its wireless protocol version is asked for
++              // again, as it is right after the same question when a device is first set up. Without
++              // this an Index controller switched off and on was located for half a second and then
++              // gave "no optical samples" for good, its buttons still working (seen 2026-11-21 on two
++              // controllers, every time; one version request sent by hand brought the light back).
++              if (o.wantVersion) RequestVersion(o);
++              // And the dongle carries its device again: OnDeviceGone cleared that at the disconnect,
++              // and a dongle listed without a device looks free to SteamVR's pairing page.
++              if (*other == 0) SetReceiver(o, o.info.serial);
+             }
+           }
+           if (data && o.checkDevice && !o.checkPending && reps[i].t >= o.nextCheck) {
