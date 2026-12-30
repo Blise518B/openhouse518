@@ -74,16 +74,16 @@ msgstr "Boş ver"
 msgid "Fix"
 msgstr "Düzelt"
 
-#: apps/openhouse-overlay/driver_check.cpp:374
+#: apps/openhouse-overlay/driver_check.cpp:377
 #: apps/openhouse-overlay/ui.cpp:600
 msgid "A SteamVR update replaced the openhouse driver"
 msgstr "Bir SteamVR güncellemesi openhouse sürücüsünün üstüne yazdı"
 
-#: apps/openhouse-overlay/driver_check.cpp:375
+#: apps/openhouse-overlay/driver_check.cpp:378
 msgid "Dongle or device firmware needs an update"
 msgstr "Dongle ya da cihaz firmware'inin güncellenmesi lazım"
 
-#: apps/openhouse-overlay/driver_check.cpp:376
+#: apps/openhouse-overlay/driver_check.cpp:379
 #: apps/openhouse-overlay/ui.cpp:630
 #, c-format
 msgid "openhouse %s is available"
