@@ -625,6 +625,7 @@ int main(void) {
         usb_task();
         failsafe_check();
         if (ms_ticks > 10000 && NRF_POWER->GPREGRET2 && !safe_mode) NRF_POWER->GPREGRET2 = 0;   /* stable: not a quick crash */
+        link_set_pc(tud_mounted());
         if (!safe_mode) link_poll();        /* one TDMA cycle; services USB through usb_service() */
         reply_scan();
         usb_service();

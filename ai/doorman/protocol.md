@@ -120,13 +120,20 @@ board, firmware, how it hears the main, LED state), and the main drops it 12 s a
 Once a minute it moves to a main losing 10 points more than its own. None of this is saved to flash.
 Repeater mode off (0x31) stops all of it.
 
+On a charger (0x0064): a JOIN says whether its dongle is on a PC ([22] 0x20, `DML_JOIN_F_PC`, USB configured; an open
+app doesn't matter). A dongle no PC has configured since it got power can't pass data on, so while it hears such a JOIN
+(`pc_yield`, 15 s) it drops its devices and leaves their JREQs alone. A device that asks for 10 s (`PC_WAIT_MS`) with
+nobody taking it is taken anyway and kept 5 min before it's dropped again. Without a dongle on a PC around, or with
+older ones, nothing changes. A dongle with repeater mode off doesn't do it. Before, a repeater with old pairings took
+devices from the main and its PC never saw them.
+
 A repeater leaving its main (0x0035+: a dongle again, its role cleared, or repeater mode off) says so first: it
 listens on the join channel for up to 300 ms and answers the main's next JOIN with an SBYE
 `[0x09][its net base x4][main's net base x4][sat id | 0x80 if set by hand, else 0]`. The main drops it from its
 repeaters at once (a hand-set one from the mask it saves once idle) instead of asking an absent repeater.
 
 JOIN from 0x0032: 28 bytes. [21] worst device loss % as the main alone; [22] repeaters in use (bits 0-1),
-0x40 devices connected, 0x80 relaying now; [23] an auto repeater's id | 0x80 (0: none), [24..27] its net base.
+0x20 on a PC (0x0064), 0x40 devices connected, 0x80 relaying now; [23] an auto repeater's id | 0x80 (0: none), [24..27] its net base.
 Radios take any JOIN of at least 21 bytes.
 
 LED (link_led): relaying solid (green on RGB), attached and idle a slow 2 s pulse (orange), weak signal to
