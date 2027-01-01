@@ -1435,14 +1435,17 @@ static GRP_M uint8_t sy_root_misses;
 static GRP_M uint32_t sy_on_ms;                /* when its first device came on (0: none on) */
 static GRP_M uint32_t sy_near_ms;              /* a dongle that would lead this one was heard (0: never) */
 static uint32_t sy_hits0(void) { return sy_root_heard; }
-/* A JOIN can reach this dongle wrong with its CRC-16 right (one in 65536 of those hit), and one was enough for a
-   dongle that isn't there: counted among those sharing the channels for SYNC_PEER_MS, or followed as a leader with a
-   lower address (upstream issue 358). So with others already known, a new address counts from its second JOIN. The
-   first other dongle counts at once, for a quick start. */
+/* A JOIN can reach this dongle wrong with its CRC-16 right, and one was enough for a dongle that isn't there: counted
+   among those sharing the channels for SYNC_PEER_MS, or followed as a leader with a lower address (upstream issue
+   358). A JOIN with a check of its own (DML_JOIN_LEN_C) is right or dropped. One from an older dongle needs an address
+   link_init can make, and with others already known it counts from its second: the first other dongle counts at once,
+   for a quick start. */
+#define NET_BASE(h) (((h) & 0x7F7F7F7Fu) | 0x01010101u)     /* no byte of an address is 0 or has its top bit set */
 static GRP_M uint32_t sy_new[2], sy_new_ms[2];
 static int sy_real(uint32_t nb)
 {
   int live = 0;
+  if (nb != NET_BASE(nb)) return 0;
   for (int i = 0; i < SYNC_PEERS; i++) {
     if (!sy_peer[i].base || ms_ticks - sy_peer[i].ms > SYNC_PEER_MS) continue;
     if (sy_peer[i].base == nb) return 1;
@@ -1455,16 +1458,35 @@ static int sy_real(uint32_t nb)
   sy_new[k] = nb; sy_new_ms[k] = ms_ticks;
   return 0;
 }
+/* The other dongles' addresses and the leader's (last), twice more. One that changed where it's stored makes a dongle
+   that isn't there without any JOIN: the real one is taken in again beside it, and its channels were shared for it
+   (as upstream issue 358 went on after the second JOIN was asked for). What two of the three say goes. */
+static GRP_M uint32_t sy_copy[2][SYNC_PEERS + 1];
+static GRP_M uint16_t sy_mended, sy_refused;   /* addresses put right; JOINs whose own check didn't fit (cmd 0x44) */
+static uint32_t *sy_addr(int i) { return i < SYNC_PEERS ? &sy_peer[i].base : &sy_root; }
+static void sy_store(void) { for (int i = 0; i <= SYNC_PEERS; i++) sy_copy[0][i] = sy_copy[1][i] = *sy_addr(i); }
+static void sy_mend(void)
+{
+  for (int i = 0; i <= SYNC_PEERS; i++) {
+    uint32_t *a = sy_addr(i), *b = &sy_copy[0][i], *c = &sy_copy[1][i];
+    if (*a == *b && *a == *c) continue;
+    *a = *b = *c = (*a & *b) | (*a & *c) | (*b & *c);
+    if (sy_mended < UINT16_MAX) sy_mended++;
+  }
+}
 static void sy_heard(const uint8_t *p, int n, uint32_t ta)
 {
   uint32_t nb; memcpy(&nb, p + 1, 4);
+  sy_mend();
+  const int checked = n >= DML_JOIN_LEN_C;
+  if (checked) { uint32_t c; memcpy(&c, p + DML_JOIN_LEN_S, 4); if (c != dml_join_check(p)) { if (sy_refused < UINT16_MAX) sy_refused++; return; } }
   if (nb != net_base && n >= 15 && p[14] < DML_SLOTS) other_assign(p + 6);
   if (nb == net_base || n < DML_JOIN_LEN_S) return;       /* (an older dongle: not in step) */
   /* A sibling turn takes only the followers below it. With the leader's JOINs missed it takes the leader's
      too: after a missed change of period its beacon can sit on a turn that never listened for it. */
   if (sy_sibling_rx && (!(p[30] & DML_SYNC_F_FOLLOW) || nb <= sy_root || nb >= net_base) &&
       (nb != sy_root || sy_root_misses < SYNC_RECOVER_MISSES)) return;
-  if (!sy_real(nb)) return;
+  if (!checked && !sy_real(nb)) return;
   pc_main_heard(p, n);
   int k = -1, old = 0;
   for (int i = 0; i < SYNC_PEERS; i++) if (sy_peer[i].base == nb) k = i;
@@ -1488,6 +1510,7 @@ static void sy_heard(const uint8_t *p, int n, uint32_t ta)
     sy_anchor_new = 1;
     sy_mode = SY_FOLLOW;
   }
+  sy_store();
 }
 /* Listens on the join channel until `until` for other dongles' JOINs. */
 static void sy_listen(uint32_t until, int service, int stop_on_root)
@@ -1630,8 +1653,9 @@ static void sy_decide(int n, int sat)
   const int announced = sy_mode == SY_LEAD && sy_cnt == 0 && sy_slot8;
   uint32_t lowest = net_base;
   int live = 0;
+  sy_mend();
   for (int i = 0; i < SYNC_PEERS; i++) {
-    if (!sy_peer[i].base || ms_ticks - sy_peer[i].ms > SYNC_PEER_MS) { sy_peer[i].base = 0; continue; }
+    if (!sy_peer[i].base || ms_ticks - sy_peer[i].ms > SYNC_PEER_MS) { sy_peer[i].base = sy_copy[0][i] = sy_copy[1][i] = 0; continue; }
     live++;
     if (sy_peer[i].base < lowest) lowest = sy_peer[i].base;
   }
@@ -1674,15 +1698,17 @@ static void sy_decide(int n, int sat)
    when their masks are alike. The driver gives the dongles of one PC separate channels; here the ones in step agree on
    it themselves, for dongles on different PCs: the leader hears them all and says how many share, and each takes the
    share of its place among them (lowest net base first; a follower hears every one below it). Taken after
-   SPLIT_ON_MS unchanged, kept SPLIT_HOLD_MS after the last sign of it: a new home starts judging its channels afresh,
+   SPLIT_ON_MS unchanged (SPLIT_MORE_MS when it has channels apart from the known ones' already), kept SPLIT_HOLD_MS after the last sign of it: a new home starts judging its channels afresh,
    so a lost beacon or two shouldn't change it. Channels set by the host stay as set.
    A host with several dongles gives each channels of its own to start with (home_base) and says how many it did that
    for (home_own). Only when more dongles than those share, so one of another PC is there, are they shared over the
    air: dongles that keep losing step never agreed on it, and all of them stayed on all 16 (upstream issue 330). */
 #define SPLIT_ON_MS    2000u
+#define SPLIT_MORE_MS 10000u                   /* over SYNC_PEER_MS: a dongle that isn't there is forgotten before */
+#define SPLIT_GAP_MS   2000u                   /* out of step this long at most: the wait goes on */
 #define SPLIT_HOLD_MS 30000u
 static GRP_M uint8_t sp_n, sp_cand;            /* how many share now (leader: also announced); the share seen, [n << 4 | i] */
-static GRP_M uint32_t sp_since_ms, sp_seen_ms;
+static GRP_M uint32_t sp_since_ms, sp_seen_ms, sp_step_ms;
 static void home_split(int n)
 {
   int cnt = 0, at = 0;
@@ -1701,12 +1727,13 @@ static void home_split(int n)
   if (cnt < 2 || at >= cnt) cnt = at = 0;
   sp_n = (uint8_t)cnt;
   const uint8_t cand = (uint8_t)(cnt << 4 | at);
-  if (cand != sp_cand) { sp_cand = cand; sp_since_ms = ms_ticks; }
+  if (cnt) sp_step_ms = ms_ticks;
+  if (cand != sp_cand && (cnt || ms_ticks - sp_step_ms > SPLIT_GAP_MS)) { sp_cand = cand; sp_since_ms = ms_ticks; }
   const int others = cnt > home_own;                        /* not only its own host's, which are apart already */
   if (others) sp_seen_ms = ms_ticks;
   uint16_t h = home;
   if (home_host != 0xFFFF) { h = home_host; home_shared = 0; }
-  else if (others) { if (ms_ticks - sp_since_ms >= SPLIT_ON_MS) { h = dml_share(cnt, at); home_shared = 1; } }
+  else if (others) { if (ms_ticks - sp_since_ms >= (home_own || home_shared ? SPLIT_MORE_MS : SPLIT_ON_MS)) { h = dml_share(cnt, at); home_shared = 1; } }
   else if (!home_shared || ms_ticks - sp_seen_ms >= SPLIT_HOLD_MS) { h = home_base; home_shared = 0; }
   if (h != home) { home = h; home_set = 1; }
 }
@@ -1766,7 +1793,9 @@ static void join_beacon(int timed)
   }
   p[31] = sy_mode == SY_LEAD ? sy_next_slot8 : 0; p[32] = sy_mode == SY_LEAD ? sy_next_n : 0; p[33] = sy_d;
   p[34] = sy_need_r8; p[35] = sy_mode == SY_LEAD ? sy_next_r8 : 0;
-  pkt_tx[0] = DML_JOIN_LEN_S;
+  const uint32_t check = dml_join_check(p);
+  memcpy(p + DML_JOIN_LEN_S, &check, 4);
+  pkt_tx[0] = DML_JOIN_LEN_C;
   const struct join_timing timing = { sy_tail, slot_start };
   int n = txrx(DML_JOIN_CHANNEL, DML_JOIN_BASE, DML_JOIN_PREFIX, 400, timed ? &timing : NULL);
   if (sy_my_beacon) {                                       /* measured lateness, also the byte for legacy JOINs */
@@ -2799,7 +2828,7 @@ void link_init(void)
   NRF_RADIO->CRCCNF = RADIO_CRCCNF_LEN_Two; NRF_RADIO->CRCINIT = 0xFFFF; NRF_RADIO->CRCPOLY = 0x11021;
   NRF_RADIO->INTENCLR = 0xFFFFFFFF;
   uint32_t h = NRF_FICR->DEVICEID[0] * 2654435761u ^ NRF_FICR->DEVICEID[1];
-  net_base = (h & 0x7F7F7F7Fu) | 0x01010101u;               /* per-dongle network address */
+  net_base = NET_BASE(h);               /* per-dongle network address */
   fem_init();
   /* PPI, see the top of the file. The compare start and the one-shot turnaround stay off until an exchange
      arms them; the other channels are always on. Group 0 holds the turnaround (and the amplifier's, Holyiot);
@@ -3565,6 +3594,7 @@ int link_cmd(const uint8_t *in, uint8_t *d, uint8_t *st)    /* 0x20..0x3F, 0x43,
     put32(d + 21, sy_win); put32(d + 25, sy_win_ok); put32(d + 29, sy_behind); d[33] = sy_r8;
     put32(d + 34, sy_trims);                                /* cycles that polled only sy_n of its devices */
     d[38] = resp_trim;
+    memcpy(d + 39, &sy_mended, 2); memcpy(d + 41, &sy_refused, 2);
     return 1;
   }
   /* repeater mode: [0 disable / 1 enable / 0xFF read] -> [enabled]. Disabled: never a repeater, on its own or
