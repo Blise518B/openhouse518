@@ -28,6 +28,7 @@
 #include "usb_transport.hpp"
 #include "doorman_dongle.hpp"
 #include "../../doorman/common/doorman_versions.h"
+#include "../../doorman/dongle-fw/src/failsafe.h"
 
 namespace fake {
 struct Interface {
@@ -3001,3 +3002,66 @@ TEST_F(Doorman, ASlowConfigReadDoesntHoldUpTheOtherDevices) {
   EXPECT_NE(ImuConfigOf(Serial(kB2)).find(Serial(kB2)), std::string::npos);
 }
 #endif
+
+namespace {
+// The dongle's fail-safe check, one call per ms as its main loop does (at least).
+struct FailsafeRun {
+  failsafe_t f{};
+  uint32_t now = 5000, resets = 0;
+  int why = 0;
+  void Run(uint32_t ms, bool mounted, bool quiet = false, bool armed = true) {
+    for (uint32_t i = 0; i < ms; ++i, ++now)
+      if (const int w = failsafe_step(&f, now, mounted, quiet, resets, armed); w && !why) why = w;
+  }
+  // The host resets it (twice, as an enumeration does) and has it configured again after ms.
+  void Drop(uint32_t ms) { ++resets; Run(50, false); ++resets; Run(ms, false); }
+  // Plugged in: nothing has opened it yet.
+  void Plug() { ++resets; Run(50, false, false, false); ++resets; Run(200, false, false, false); }
+};
+}  // namespace
+
+TEST(UsbFailsafe, DropsThatRecoverNeverTurnItOn) {
+  FailsafeRun r;
+  r.Plug();
+  r.Run(60000, true);
+  // Seconds of tracking between the drops of a dongle that was put in the fail-safe for them, each back in 1-2 s.
+  for (const uint32_t up : {78000u, 101000u, 15000u, 11000u, 11000u, 11000u, 56000u, 66000u, 52000u}) {
+    r.Drop(1500);
+    r.Run(up, true);
+  }
+  EXPECT_EQ(r.why, 0);
+}
+
+TEST(UsbFailsafe, AHostThatCantKeepItTurnsItOn) {
+  FailsafeRun r;   // configured, gone again within seconds, over and over
+  r.Plug();
+  for (int i = 0; i < 3; ++i) { r.Run(3000, true); r.Drop(1000); }
+  EXPECT_EQ(r.why, 1);
+
+  FailsafeRun never;   // it worked, then the host has no room for it
+  never.Plug();
+  never.Run(60000, true);
+  for (int i = 0; i < 4; ++i) never.Drop(4000);
+  EXPECT_EQ(never.why, 2);
+}
+
+TEST(UsbFailsafe, AGoodStretchStartsTheCountOver) {
+  FailsafeRun r;
+  r.Plug();
+  for (int i = 0; i < 6; ++i) {   // two quick drops, then it holds
+    r.Run(3000, true); r.Drop(500);
+    r.Run(3000, true); r.Drop(500);
+    r.Run(12000, true); r.Drop(500);
+  }
+  EXPECT_EQ(r.why, 0);
+}
+
+TEST(UsbFailsafe, ReplugsSleepAndUnusedDonglesDontCount) {
+  FailsafeRun r;
+  r.Plug();
+  for (int i = 0; i < 6; ++i) { r.Run(3000, true); r.Run(1500, false, true); r.Drop(300); r.Drop(300); }
+  EXPECT_EQ(r.why, 0);
+  FailsafeRun idle;   // nothing opened it
+  for (int i = 0; i < 8; ++i) { ++idle.resets; idle.Run(2000, true, false, false); }
+  EXPECT_EQ(idle.why, 0);
+}
