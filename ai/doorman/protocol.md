@@ -417,6 +417,9 @@ start, slot length and slot count, so all send their POLLs at the same moments a
   (`DML_SYNC_F_FOLLOW` 1, `DML_SYNC_F_LEAD` 2), [31] [32] the shared slot / 8 us and slot count (leader), [33] how
   late its last beacon started after its due time, us, [34] the repeater room it needs / 8 us, [35] the shared
   repeater room / 8 us (leader).
+- [36-39] (`DML_JOIN_LEN_C` 40): `dml_join_check`, FNV-1a over the rest except [19] [20] [33], for the other dongles only. One
+  that doesn't fit is dropped. JOINs with a wrong address got past the CRC-16 (upstream issue 358). Without it (an
+  older dongle) the address has to be one `link_init` can make, and counts from its second JOIN.
 - A dongle on its own with devices listens 22 ms on the join channel every 5 s (every 500 ms for 20 s after it heard one
   that would lead it, and after its first device came on). For 6 s after that it doesn't lead yet: on its own its JOINs
   come every ~25 ms, so the others' listens hear it and start looking for it. The lowest net base leads: a fixed
@@ -449,7 +452,10 @@ start, slot length and slot count, so all send their POLLs at the same moments a
   main's NEEDs and beacon, so it's in step with all of them.
 - cmd 0x44: [1][1 off / 0 on] switches it (RAM only, for tests); else reads [mode 0 alone/1 leading/2 following]
   [rank][cycle of 8][slot/8][count][error us s16][corrections u32][leader lost u32][leader base u32][beacon lag][heard]
-  [windows listened u32][leader heard in them u32][cycle restarts u32][repeater room / 8 us].
+  [windows listened u32][leader heard in them u32][cycle restarts u32][repeater room / 8 us]
+  [cycles polled short u32][bytes off the answers][addresses put right u16][beacons refused u16]. The last two are faults
+  behind upstream issue 358: another dongle's address that changed in this one's memory (three copies are kept, two win),
+  and a beacon that passed the CRC-16 but not `dml_join_check`.
   `dongle.py sync [SECS] | on|off`.
 - Measured (Kuroshin + Pro Micro, 2 devices each, split homes, 4 A/B rounds): off 5.1% / 3.9% loss, on 1.6% / 1.4%;
   follower error mean 11 us, max 33 us.
