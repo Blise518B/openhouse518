@@ -294,9 +294,34 @@ msgstr "Открыть папку"
 msgid "%s available"
 msgstr "Доступно: %s"
 
+#: apps/openhouse-overlay/ui.cpp:512
+#, c-format
+msgid "%d firmware update"
+msgid_plural "%d firmware updates"
+msgstr[0] ""
+msgstr[1] ""
+
+#: apps/openhouse-overlay/ui.cpp:536
+#, c-format
+msgid "Slot %d on dongle"
+msgstr ""
+
 #: apps/openhouse-overlay/ui.cpp:496
 msgid "Firmware update needed"
 msgstr "Требуется обновить прошивку"
+
+#: apps/openhouse-overlay/ui.cpp:565
+msgid "The firmware updater opens on your desktop"
+msgstr "Программа обновления прошивки откроется на рабочем столе"
+
+#: apps/openhouse-overlay/ui.cpp:579
+msgid "Hide turned off devices"
+msgstr ""
+
+#: apps/openhouse-overlay/ui.cpp:580
+#, c-format
+msgid "Show turned off devices (%d)"
+msgstr ""
 
 #: apps/openhouse-overlay/ui.cpp:542
 #: apps/openhouse-overlay/ui.cpp:557
@@ -307,10 +332,6 @@ msgstr "Подтвердить"
 #, c-format
 msgid "You have v%s"
 msgstr "Установлена версия v%s"
-
-#: apps/openhouse-overlay/ui.cpp:565
-msgid "The firmware updater opens on your desktop"
-msgstr "Программа обновления прошивки откроется на рабочем столе"
 
 #: apps/openhouse-overlay/ui.cpp:567
 msgid "VR will shut down. These will be closed:"

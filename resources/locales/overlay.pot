@@ -291,8 +291,33 @@ msgstr ""
 msgid "%s available"
 msgstr ""
 
+#: apps/openhouse-overlay/ui.cpp:512
+#, c-format
+msgid "%d firmware update"
+msgid_plural "%d firmware updates"
+msgstr[0] ""
+msgstr[1] ""
+
+#: apps/openhouse-overlay/ui.cpp:536
+#, c-format
+msgid "Slot %d on dongle"
+msgstr ""
+
 #: apps/openhouse-overlay/ui.cpp:496
 msgid "Firmware update needed"
+msgstr ""
+
+#: apps/openhouse-overlay/ui.cpp:565
+msgid "The firmware updater opens on your desktop"
+msgstr ""
+
+#: apps/openhouse-overlay/ui.cpp:579
+msgid "Hide turned off devices"
+msgstr ""
+
+#: apps/openhouse-overlay/ui.cpp:580
+#, c-format
+msgid "Show turned off devices (%d)"
 msgstr ""
 
 #: apps/openhouse-overlay/ui.cpp:542
@@ -303,10 +328,6 @@ msgstr ""
 #: apps/openhouse-overlay/ui.cpp:549
 #, c-format
 msgid "You have v%s"
-msgstr ""
-
-#: apps/openhouse-overlay/ui.cpp:565
-msgid "The firmware updater opens on your desktop"
 msgstr ""
 
 #: apps/openhouse-overlay/ui.cpp:567
