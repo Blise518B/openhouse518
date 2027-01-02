@@ -274,8 +274,8 @@ void Ui::Send(const std::string& text, const std::string& what) {
 void Ui::Poll(double now) {
   now_ = now;
   client_.Poll(now);
-  if (client_.ConnectionGeneration() != firmwareConnection_) {   // the driver started again: Ignore was for the last one
-    firmwareConnection_ = client_.ConnectionGeneration();
+  if (client_.Pid() != firmwareDriver_) {   // the driver started again: Ignore was for the last one
+    firmwareDriver_ = client_.Pid();
     IgnoreFirmware(false);
   }
   PollBaseChannels();
